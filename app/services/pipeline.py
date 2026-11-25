@@ -11,6 +11,7 @@ from app.checkers.calculations import check_calculations
 from app.checkers.classification import check_type_consistency, classify_work_type
 from app.checkers.content import (
     check_broken_characters,
+    check_proofing_language,
     check_currency,
     check_punctuation_spacing,
     check_short_content,
@@ -132,6 +133,7 @@ class DocumentChecker:
         check_calculations(doc, issues)
         check_punctuation_spacing(doc, issues)
         check_broken_characters(doc, issues)
+        check_proofing_language(doc, issues)
         check_type_consistency(work_type, doc.body_text, issues)
         if settings.check_short_content:
             check_short_content(doc, work_type, dz_number, issues)

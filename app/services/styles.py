@@ -108,6 +108,17 @@ class StyleResolver:
                 return val.upper()
         return None
 
+    @staticmethod
+    def language(chain: list[etree._Element]) -> str | None:
+        """Мова перевірки правопису (w:lang, напр. 'ru-RU'); None — не задано або перевірку вимкнено (noProof)."""
+        if StyleResolver._toggle(chain, "w:noProof"):
+            return None
+        for rpr in chain:
+            lang = rpr.find(qn("w:lang"))
+            if lang is not None and lang.get(qn("w:val")):
+                return lang.get(qn("w:val"))
+        return None
+
     # ----------------------------------------------------------------- private
 
     @staticmethod

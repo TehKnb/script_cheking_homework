@@ -62,6 +62,7 @@ class RunInfo:
     bold: bool
     color: str | None  # HEX або None (auto)
     hyperlink: bool = False
+    lang: str | None = None  # мова перевірки правопису Word («ru-RU», «uk-UA»)
 
 
 @dataclass
@@ -315,6 +316,7 @@ def _read_runs(p_el, resolver: StyleResolver) -> list[RunInfo]:
                 color=color,
                 hyperlink=r_el.getparent().tag == qn("w:hyperlink")
                 or r_el.getparent().getparent().tag == qn("w:hyperlink"),
+                lang=resolver.language(chain),
             )
         )
     return runs

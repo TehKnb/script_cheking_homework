@@ -122,6 +122,29 @@ def check_broken_characters(doc: ParsedDocument, issues: IssueCollector) -> None
         issues.add("broken_characters", f"Фрагменти: {quote_list(samples, 3)}")
 
 
+# --------------------------------------------------------------- proofing language
+
+_UKRAINIAN_LETTERS_RE = re.compile(r"[іїєґІЇЄҐ]")
+_CYRILLIC_RE = re.compile(r"[а-яА-ЯіїєґІЇЄҐёЁ]")
+# Частка кирилиці з мовою перевірки «російська», від якої весь текст у Word підкреслено
+_RUSSIAN_PROOFING_SHARE = 0.5
+
+
+def check_proofing_language(doc: ParsedDocument, issues: IssueCollector) -> None:
+    """Український текст з мовою перевірки «російська»: Word підкреслює його весь (видно в рядку стану)."""
+    letters = russian = 0
+    for paragraph in doc.non_empty_paragraphs:
+        for run in paragraph.runs:
+            count = len(_CYRILLIC_RE.findall(run.text))
+            letters += count
+            if run.lang and run.lang.lower().startswith("ru"):
+                russian += count
+    text = doc.body_text
+    ukrainian = len(_UKRAINIAN_LETTERS_RE.findall(text)) >= max(5, 0.01 * len(_CYRILLIC_RE.findall(text)))
+    if ukrainian and letters and russian / letters >= _RUSSIAN_PROOFING_SHARE:
+        issues.add("wrong_proofing_language")
+
+
 # --------------------------------------------------------------- text funnel
 
 _CONVERSION_PHRASE_RE = re.compile(r"\d\s?%\s*(?:від|з|от)\s+\w+", re.IGNORECASE)

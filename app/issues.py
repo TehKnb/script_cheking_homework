@@ -116,6 +116,12 @@ ISSUE_CATALOG: dict[str, IssueSpec] = {
         Area.FILE_NAME, Severity.REVISION, "Назва документа повинна бути такою ж, як перший рядок у роботі"
     ),
     # --- Оформлення ---
+    "wrong_proofing_language": IssueSpec(
+        Area.FORMATTING,
+        Severity.REVISION,
+        "Для тексту в документі вибрано мову перевірки «російська», тому Word підкреслює весь український текст "
+        "як помилки. Виділіть увесь текст (Ctrl+A) → Рецензування → Мова → Українська",
+    ),
     "wrong_font": IssueSpec(Area.FORMATTING, Severity.REVISION, "Текст повинен бути шрифту Times New Roman"),
     "wrong_first_line_size": IssueSpec(Area.FORMATTING, Severity.REVISION, "Перший рядок має бути 14 розміру"),
     "wrong_body_text_size": IssueSpec(

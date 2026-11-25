@@ -186,6 +186,36 @@ def test_not_clickable_link_goes_to_manual_review(run_check):
         assert result.status == Status.MANUAL_REVIEW and result.routing == Routing.MANUAL_REVIEW
 
 
+def _with_proofing_language(data: bytes, lang: str) -> bytes:
+    import io
+
+    import docx
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    document = docx.Document(io.BytesIO(data))
+    for paragraph in document.paragraphs:
+        for run in paragraph.runs:
+            el = OxmlElement("w:lang")
+            el.set(qn("w:val"), lang)
+            run._element.get_or_add_rPr().append(el)
+    out = io.BytesIO()
+    document.save(out)
+    return out.getvalue()
+
+
+def test_russian_proofing_language_for_ukrainian_text(settings):
+    text = "Мій золотий клієнт — оптовик, який бажає отримати якісний товар за доступними цінами й швидку реалізацію."
+    checker = DocumentChecker(settings)
+    for lang, body, expected in (
+        ("ru-RU", text, True),
+        ("uk-UA", text, False),
+        ("ru-RU", "Мой золотой клиент — оптовик, который хочет получить качественный товар по доступной цене.", False),
+    ):
+        data = _with_proofing_language(build_docx(DocSpec(header_parts(), plain(body))), lang)
+        assert ("wrong_proofing_language" in codes(checker.check(data, DZ_FILE))) == expected, (lang, body[:10])
+
+
 def test_prices_without_currency(run_check):
     body = plain(
         "Лід магніт товари:",
