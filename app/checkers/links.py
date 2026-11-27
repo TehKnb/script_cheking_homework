@@ -59,13 +59,14 @@ def _key(url: str) -> str:
     return url.split("#")[0].rstrip("/")
 
 
-def collect_links(doc: ParsedDocument) -> tuple[list[str], list[str]]:
+def collect_links(doc: ParsedDocument, bare_domains: bool = False) -> tuple[list[str], list[str]]:
     """(гіперпосилання, URL у тексті з явним http/www)."""
     hyperlinks = [h for h in doc.hyperlinks if h and not h.lower().startswith(("mailto:", "#", "tel:"))]
     text = doc.full_text
     text_urls = [m.group(0).rstrip(".,;:)»") for m in _EXPLICIT_URL_RE.finditer(text)]
-    # Адреса без https і www: «opt.example.com.ua». Пошту («info@site.com») посиланням не вважаємо
-    for m in URL_RE.finditer(text):
+    # Адреса без https і www: «opt.example.com.ua» — лише там, де шукаємо лендінг (ДЗ№7); в інших роботах
+    # «rabota.ua», «olx.ua» — назви сайтів. Пошту («info@site.com») посиланням не вважаємо
+    for m in URL_RE.finditer(text) if bare_domains else ():
         url = m.group(0).rstrip(".,;:)»")
         if not _EXPLICIT_URL_RE.match(url) and text[m.start() - 1 : m.start()] != "@" and not _inside(url, text_urls):
             text_urls.append(url)
@@ -80,8 +81,10 @@ def _with_scheme(url: str) -> str:
     return url if re.match(r"^https?://", url, re.I) else "https://" + url
 
 
-def check_links(doc: ParsedDocument, settings: Settings, issues: IssueCollector) -> list[str]:
-    hyperlinks, text_urls = collect_links(doc)
+def check_links(
+    doc: ParsedDocument, settings: Settings, issues: IssueCollector, bare_domains: bool = False
+) -> list[str]:
+    hyperlinks, text_urls = collect_links(doc, bare_domains)
     linked = {_key(h) for h in hyperlinks}
 
     not_clickable = [u for u in text_urls if not any(_key(u).startswith(k) or k.startswith(_key(u)) for k in linked)]

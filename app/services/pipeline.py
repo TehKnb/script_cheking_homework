@@ -145,7 +145,7 @@ class DocumentChecker:
             check_strategic_question(doc, is_club, settings, issues)
 
         # 6. Посилання, воронки, читабельність
-        links = check_links(doc, settings, issues)
+        links = check_links(doc, settings, issues, bare_domains=work_type == WorkType.DZ and dz_number == "7")
         pdf_pages = self._render(docx_data, doc)
         ocr = self._ocr_provider(settings) if any(img.is_raster for img in doc.images) else None
         funnels = check_funnels(
@@ -173,7 +173,7 @@ class DocumentChecker:
             check_dz(doc, dz_number, funnels.has_funnel or has_graphics or issues.has("funnel_not_visual"), links, issues)
 
         # 7. Орфографія
-        check_spelling(doc, settings, issues, work_type)
+        check_spelling(doc, settings, issues)
 
         # 8. Формат файлу (вимога ранньої версії ТЗ, за замовчуванням вимкнена)
         if settings.docx_requires_funnel and kind == FileKind.DOCX and not funnels.has_funnel:

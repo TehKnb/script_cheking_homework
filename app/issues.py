@@ -83,7 +83,7 @@ ISSUE_CATALOG: dict[str, IssueSpec] = {
         "Назва документа і перший рядок мають бути заповнені за форматом: "
         "Прізвище Ім'я – Бізнес – Місто – Пакет – ДЗ №N (для Гіпотези чи Стратегічного питання тип можна не вказувати)",
     ),
-    "missing_student_name": IssueSpec(Area.STRUCTURE, Severity.REVISION, "Відсутні прізвище та ім'я студента"),
+    "missing_student_name": IssueSpec(Area.STRUCTURE, Severity.REVISION, "Відсутні прізвище та ім'я учасника"),
     "missing_business": IssueSpec(Area.STRUCTURE, Severity.REVISION, "Відсутня назва бізнесу"),
     "missing_city": IssueSpec(Area.STRUCTURE, Severity.REVISION, "Відсутнє місто"),
     "missing_population": IssueSpec(

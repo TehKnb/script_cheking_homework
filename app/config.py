@@ -96,10 +96,6 @@ class Settings:
     hunspell_dictionaries: str = field(default_factory=lambda: os.getenv("HUNSPELL_DICTIONARIES", "uk_UA,ru_RU,en_US"))
     # Частка слів з помилками, після якої робота повертається
     spelling_error_share: float = field(default_factory=lambda: _env_float("SPELLING_ERROR_SHARE", 0.07))
-    # Гіпотези й Стратегічні питання короткі: у прийнятих до 2,2%, тоді як у прийнятих ДЗ трапляється й 5%
-    spelling_error_share_short_works: float = field(
-        default_factory=lambda: _env_float("SPELLING_ERROR_SHARE_SHORT_WORKS", 0.04)
-    )
 
     # --- Рендер у PDF (воронки SmartArt/фігурами, читабельність) ---
     render_pdf: bool = field(default_factory=lambda: _env_bool("RENDER_PDF", True))

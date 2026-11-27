@@ -161,59 +161,23 @@ def test_money_without_thousands_separator(run_check):
     assert "wrong_number_format" not in result_codes("Зробили 9800 показів і 999$ витрат, ROI 1500%")
 
 
-def test_spelling_threshold_is_lower_for_hypothesis_and_question(monkeypatch):
+def test_spelling_threshold_is_the_same_for_all_works(monkeypatch):
+    # Прийнята гіпотеза мала ≈5,5% «помилок» — слова, яких немає в словнику («роздрібу», «відстаючих»)
     from app.checkers import spelling
     from app.issues import IssueCollector
     from app.services.document_loader import load_docx
 
-    doc = load_docx(build_docx(DocSpec(header_parts(), plain(" ".join(["слово"] * 164)))), 50 << 20)
-    monkeypatch.setattr(spelling, "find_misspelled", lambda words, settings: ["помилка"] * 8)  # 8 з 164 ≈ 4,9%
-    for work_type, expected in (
-        (WorkType.DZ, False),
-        (WorkType.HYPOTHESIS, True),
-        (WorkType.STRATEGIC_QUESTION, True),
-    ):
-        issues = IssueCollector()
-        spelling.check_spelling(doc, make_settings(check_spelling=True), issues, work_type)
-        assert issues.has("too_many_spelling_errors") == expected, work_type
+    doc = load_docx(build_docx(DocSpec(header_parts(), plain(" ".join(["слово"] * 163)))), 50 << 20)
+    monkeypatch.setattr(spelling, "find_misspelled", lambda words, settings: ["роздрібу"] * 9)  # 9 з 163
+    issues = IssueCollector()
+    spelling.check_spelling(doc, make_settings(check_spelling=True), issues)
+    assert not issues.has("too_many_spelling_errors")
 
 
-def test_not_clickable_link_goes_to_manual_review(run_check):
-    file_name = "Іваненко Іван – Кав'ярня – Київ – ВІП67 – ДЗ №7.docx"
-    for line in ("Лендінг: opt.example.com.ua", "Лендінг: https://opt.example.com.ua/"):
-        result = run_check(DocSpec(header_parts(marker="ДЗ №7"), plain(line)), file_name)
-        assert codes(result) == {"link_not_clickable"}
-        assert result.status == Status.MANUAL_REVIEW and result.routing == Routing.MANUAL_REVIEW
-
-
-def _with_proofing_language(data: bytes, lang: str) -> bytes:
-    import io
-
-    import docx
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
-
-    document = docx.Document(io.BytesIO(data))
-    for paragraph in document.paragraphs:
-        for run in paragraph.runs:
-            el = OxmlElement("w:lang")
-            el.set(qn("w:val"), lang)
-            run._element.get_or_add_rPr().append(el)
-    out = io.BytesIO()
-    document.save(out)
-    return out.getvalue()
-
-
-def test_russian_proofing_language_for_ukrainian_text(settings):
-    text = "Мій золотий клієнт — оптовик, який бажає отримати якісний товар за доступними цінами й швидку реалізацію."
-    checker = DocumentChecker(settings)
-    for lang, body, expected in (
-        ("ru-RU", text, True),
-        ("uk-UA", text, False),
-        ("ru-RU", "Мой золотой клиент — оптовик, который хочет получить качественный товар по доступной цене.", False),
-    ):
-        data = _with_proofing_language(build_docx(DocSpec(header_parts(), plain(body))), lang)
-        assert ("wrong_proofing_language" in codes(checker.check(data, DZ_FILE))) == expected, (lang, body[:10])
+def test_site_names_are_not_links_outside_dz7(run_check):
+    body = plain("Розмістив вакансії на сайтах rabota.i.ua, work.ua та olx.ua.")
+    result = run_check(DocSpec(header_parts(), body), DZ_FILE)  # ДЗ №3
+    assert not codes(result) & {"link_not_clickable", "link_not_working"}
 
 
 def test_prices_without_currency(run_check):

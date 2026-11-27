@@ -29,8 +29,9 @@ def _doc(text: str, hyperlinks: tuple[str, ...] = ()):
 
 
 def test_address_without_scheme_is_a_link():
-    _, urls = links.collect_links(_doc("Лендінг: opt.example.com.ua. Пошта info@site.com, сайт https://a.com.ua/x"))
-    assert urls == ["https://a.com.ua/x", "opt.example.com.ua"]
+    doc = _doc("Лендінг: opt.example.com.ua. Пошта info@site.com, сайт https://a.com.ua/x")
+    assert links.collect_links(doc, bare_domains=True)[1] == ["https://a.com.ua/x", "opt.example.com.ua"]
+    assert links.collect_links(doc)[1] == ["https://a.com.ua/x"]
 
 
 def test_editor_without_scheme_is_found():
@@ -38,7 +39,7 @@ def test_editor_without_scheme_is_found():
 
     issues = IssueCollector()
     doc = _doc("Лендінг: my.creatium.app/site/123")
-    links.check_links(doc, make_settings(check_links=False), issues)
+    links.check_links(doc, make_settings(check_links=False), issues, bare_domains=True)
     assert issues.has("landing_editor_link") and issues.has("link_not_clickable")
 
 
