@@ -35,6 +35,7 @@ from app.ocr.engine import OcrEngine, get_ocr_engine
 from app.services import converter
 from app.services.converter import ConversionError, ConverterUnavailableError, FileKind, detect_kind
 from app.services.document_loader import DocumentReadError, ParsedDocument, load_docx
+from app.services.message_limit import fit_message
 from app.utils.text import normalize, telegram_safe
 from app.visual.pdf import PdfPage, read_pdf
 
@@ -61,6 +62,9 @@ class DocumentChecker:
         self._pdf_renderer = pdf_renderer or converter.render_pdf
 
     def check(self, data: bytes, file_name: str) -> CheckResult:
+        return fit_message(self._run(data, file_name), self._settings.message_max_chars)
+
+    def _run(self, data: bytes, file_name: str) -> CheckResult:
         issues = IssueCollector()
         file_header = parse_header(_file_stem(file_name), allow_underscore=True)
         try:

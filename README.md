@@ -273,6 +273,7 @@ curl -X POST localhost:8000/check-document \
 | `LIBREOFFICE_PATH` | автопошук | шлях до `soffice` |
 | `CONVERSION_TIMEOUT_SEC` | 90 | тайм-аут конвертації |
 | `MAX_FILE_SIZE_MB` | 25 | ліміт завантаження |
+| `MESSAGE_MAX_CHARS` | 4000 | обсяг повідомлення, яке n8n складає з відповіді (ліміт Telegram — 4096): довші списки скорочуються до «… і ще N»; 0 — без обмеження |
 | `MAX_UNZIPPED_SIZE_MB` | 300 | захист від zip-бомб |
 | `OCR_ENGINE` | `auto` | `auto` (EasyOCR, потім Tesseract), `easyocr`, `tesseract`, `none` |
 | `OCR_LANGUAGES` | `uk,en` | мови OCR |

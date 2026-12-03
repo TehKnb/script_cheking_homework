@@ -59,6 +59,10 @@ class Settings:
     # Захист від zip-бомб: сумарний розпакований розмір .docx
     max_unzipped_size_mb: float = field(default_factory=lambda: _env_float("MAX_UNZIPPED_SIZE_MB", 300))
 
+    # --- Обсяг відповіді ---
+    # n8n складає з відповіді одне повідомлення, а Telegram приймає до 4096 символів; 0 — без обмеження
+    message_max_chars: int = field(default_factory=lambda: int(_env_float("MESSAGE_MAX_CHARS", 4000)))
+
     # --- Оформлення ---
     required_font: str = field(default_factory=lambda: os.getenv("REQUIRED_FONT", "Times New Roman"))
     first_line_size_pt: float = field(default_factory=lambda: _env_float("FIRST_LINE_SIZE_PT", 14))
