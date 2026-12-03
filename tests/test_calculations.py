@@ -59,6 +59,38 @@ def test_wrong_calculations(line, expected):
     assert find_calculation_errors(line) == expected
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "240 × 37 = 8 973",  # середній чек 37,39
+        "А = 160 * 29$ = 4 703$",
+        "80 × 27 = 2 197",
+        "50 × 18 = 923",
+        "8 973 $ = 240 × 37 $",
+        "37 $ × 240 = 8 973 $",
+    ],
+)
+def test_rounded_average_check_is_not_an_error(line):
+    assert find_calculation_errors(line) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "240 × 37 = 9 100",  # чек 37,9 округлюється до 38
+        "70 × 30 000 = 2 250 000",
+        "2 × 2 = 6",
+        "5 × 8 = 42",
+        "240 × 37,4 = 9 300",
+        "240 + 37 = 290",
+        "240 × 37 × 2 = 18 600",
+        "8 973 / 240 = 39",
+    ],
+)
+def test_other_wrong_products_are_still_errors(line):
+    assert len(find_calculation_errors(line)) == 1
+
+
 def test_point_a_parts_must_sum_to_total():
     lines = ["А= 693*3,90 = 2700$", "А1 = 20*104$=2080$", "А2 = 673*1,1 = 730$", "Розклад за товарами:",
              "А1 = 149*4,8= 715$", "А2 = 142*12=1704$", "A3 = 12*46 = 552$", "А4 = 10*120=1200$"]

@@ -19,6 +19,8 @@ from app.utils.numbers import format_number
 from app.utils.text import shorten
 
 RELATIVE_TOLERANCE = 0.01
+# Найменший середній чек, який могли округлити до цілого: для «5 × 8 = 42» округленням помилку не пояснюємо
+MIN_ROUNDED_AVERAGE = 10
 # Розкладання точки А: сума частин може відрізнятися від загальної суми через округлення
 PARTS_TOLERANCE = 0.05
 
@@ -322,11 +324,26 @@ def _stated(segment: Segment) -> Tok | None:
     return tok
 
 
+def _rounded_average(product: Segment, stated: Tok) -> bool:
+    """«240 × 37 = 8 973»: середній чек 37,39 $ написали цілим, а суму — справжню. Приймаємо лише простий добуток
+    двох цілих чисел, де один множник (від 10) — це сума, поділена на другий і округлена до цілого."""
+    tokens = product.tokens
+    if [t.kind for t in tokens] != ["num", "op", "num"] or tokens[1].text not in _MUL:
+        return False
+    first, second = tokens[0], tokens[2]
+    if any(t.unit < 1 or t.value <= 0 for t in (first, second, stated)):
+        return False
+    return any(
+        average.value >= MIN_ROUNDED_AVERAGE and abs(stated.value / count.value - average.value) <= 0.5
+        for count, average in ((first, second), (second, first))
+    )
+
+
 def _segment_matches(computed: Segment, stated_segment: Segment) -> bool:
     stated = _stated(stated_segment)
     if stated is None:
         return True
-    if _matches(computed.value, stated):
+    if _matches(computed.value, stated) or _rounded_average(computed, stated):
         return True
     # «(1 898 262 − 1 620 000) / 1 620 000 = 17%» — частка, записана у відсотках
     return stated_segment.percent_result and not computed.has_percent_scale and _matches(computed.value, stated, 100)
