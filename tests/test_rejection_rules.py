@@ -117,6 +117,22 @@ def test_loader_reads_pyramid_nodes_and_counts_text_box_once():
     assert doc.textbox_text == "20%"
 
 
+def test_loader_keeps_pyramid_order_from_top_to_bottom():
+    # Word зберігає вузли в порядку створення («0» додали раніше за «7»), а на сторінці вони стоять за srcOrd
+    links = "".join(
+        f'<dgm:cxn modelId="{{{n}}}" srcId="{{doc}}" destId="{{{text}}}" srcOrd="{n}" destOrd="0"/>'
+        for n, text in enumerate(("2951", "7", "0"))
+    )
+    data_xml = (
+        f'<dgm:dataModel xmlns:dgm="{_DGM}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        f"<dgm:ptLst>{_pt('', 'doc', 'pyramid3')}{_pt('0')}{_pt('2951')}{_pt('7')}</dgm:ptLst>"
+        f"<dgm:cxnLst>{links}</dgm:cxnLst></dgm:dataModel>"
+    )
+    body = f'<w:p><w:r><w:drawing><dgm:relIds xmlns:dgm="{_DGM}"/></w:drawing></w:r></w:p>'
+    doc = load_docx(_docx_with(body, {"word/diagrams/data1.xml": data_xml}), 50 << 20)
+    assert doc.smartart_pyramids == [["2951", "7", "0"]]
+
+
 # ------------------------------------------------------------ опис під вершиною
 
 

@@ -87,7 +87,7 @@ def check_funnels(
         )
 
     if pdf_pages is not None:
-        for page_no, analysis in find_vector_funnels(pdf_pages):
+        for page_no, analysis in find_vector_funnels(pdf_pages, doc.smartart_pyramids):
             analyses.append((f"Воронка на стор. {page_no}", analysis))
         small = find_small_text(pdf_pages, settings.body_size_pt)
         if small:

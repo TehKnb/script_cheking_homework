@@ -264,11 +264,13 @@ def analyze_stages(
     blocks: list[Box],
     infos: list[TokenInfo],
     side_limit: float | None = None,
+    known_values: list[str] | None = None,
 ) -> FunnelAnalysis:
     """Аналіз воронки з відомими блоками (кроками), відсортованими згори донизу.
 
     side_limit — максимальна відстань від краю блоку до підпису/конверсії: відсікає основний текст
     документа, яким Word обтікає воронку.
+    known_values — тексти блоків із самого файлу (модель SmartArt): уточнюють прочитане з рендеру.
     """
     stages = [FunnelStage(box=b) for b in sorted(blocks, key=lambda b: b.y1)]
     analysis = FunnelAnalysis(stages=stages, is_funnel=True)
@@ -286,6 +288,7 @@ def analyze_stages(
         ]
         if containing:
             owner[k] = min(containing, key=lambda idx: abs(stages[idx].box.cy - info.token.cy))
+    _return_tip_digits(stages, infos, owner)
     used.update(owner)
     for idx, stage in enumerate(stages):
         items = [infos[k] for k, o in owner.items() if o == idx]
@@ -296,6 +299,7 @@ def analyze_stages(
                 stage.value, stage.raw = value
         stage.inside_text = row_text([i for i in items if i.letters >= 2])
         analysis.misplaced_conversions += [clean_text(i.token.text) for i in items if i.percent is not None]
+    _apply_known_values(stages, known_values)
 
     # 2. Ліворуч / праворуч від блоків: текст ділимо на кластери (фрагменти рядка між великими проміжками).
     #    Рядок основного тексту, що перетинає воронку, — не підпис і не конверсія.
@@ -339,6 +343,72 @@ def analyze_stages(
         s.raw for s in stages if s.raw and re.fullmatch(r"\d{4,8}", s.raw.strip())
     ]
     return analysis
+
+
+def _return_tip_digits(stages: list[FunnelStage], infos: list[TokenInfo], owner: dict[int, int]) -> None:
+    """У вузькому вістрі число переноситься по цифрах, і стовпчик не вміщається: верхня «1» з «11» потрапляє
+    в сусідній блок («12» → «121», «11» → «1»). Повертаємо у вістря цифри, що належать його стовпчику."""
+    if len(stages) < 2:
+        return
+    last = len(stages) - 1
+    tip, neighbour = (last, last - 1) if stages[last].box.width < stages[0].box.width else (0, 1)
+    axis, towards_tip = stages[tip].box.cx, 1 if tip == last else -1
+
+    def in_column(k: int) -> bool:
+        t = infos[k].token
+        return t.text.strip().isdigit() and len(t.text.strip()) == 1 and abs(t.cx - axis) <= 0.35 * t.height
+
+    def off_centre(group: list[int], idx: int) -> float:
+        middle = (min(infos[k].token.y1 for k in group) + max(infos[k].token.y2 for k in group)) / 2
+        return abs(middle - stages[idx].box.cy)
+
+    column = [k for k, idx in owner.items() if idx == tip]
+    if not column or not all(in_column(k) for k in column):
+        return
+
+    def adjoins(k: int, group: list[int]) -> bool:
+        return min(abs(infos[k].token.cy - infos[g].token.cy) for g in group) <= 1.6 * infos[k].token.height
+
+    # Цифри, що вилізли за край вістря з іншого боку
+    for k in sorted(range(len(infos)), key=lambda k: abs(infos[k].token.cy - stages[tip].box.cy)):
+        beyond = (infos[k].token.cy - stages[tip].box.cy) * towards_tip > 0
+        if k not in owner and beyond and in_column(k) and adjoins(k, column):
+            owner[k] = tip
+            column.append(k)
+
+    near = [k for k, idx in owner.items() if idx == neighbour]
+    near.sort(key=lambda k: infos[k].token.cy * towards_tip, reverse=True)
+    best, moved = off_centre(column, tip) + (off_centre(near, neighbour) if near else 0), []
+    taken: list[int] = []
+    for k in [k for k in near if in_column(k)]:
+        taken.append(k)
+        left = [n for n in near if n not in taken]
+        if not left or not adjoins(k, column + taken[:-1]):
+            break
+        # Поруч є ціле число («12») — окрема цифра під ним не його. Якщо ж і воно перенеслося по цифрах,
+        # дивимось, за якого поділу обидва числа стоять посередині своїх блоків
+        whole = any(len(infos[n].token.text.strip()) > 1 for n in left)
+        score = off_centre(column + taken, tip) + off_centre(left, neighbour)
+        if whole or score < best:
+            best, moved = score, list(taken)
+    for k in moved:
+        owner[k] = tip
+
+
+def _apply_known_values(stages: list[FunnelStage], texts: list[str] | None) -> None:
+    """Числа з моделі SmartArt точніші за рендер. Беремо їх, лише якщо це та сама воронка: блоків стільки ж,
+    а розходяться не більш як два значення."""
+    if not texts or len(texts) != len(stages):
+        return
+    known = [classify_token(Token(t, 0, 0, 0, 0)).value if re.fullmatch(r"[\d\s.,]+", t) else None for t in texts]
+    differ = [i for i, (s, v) in enumerate(zip(stages, known)) if v is not None and s.value != v[0]]
+    same = sum(1 for s, v in zip(stages, known) if v is not None and s.value == v[0])
+    # Ті самі числа в іншому порядку — не загублені цифри, а інше розташування: віримо тому, що намальовано
+    reordered = sorted(stages[i].value or 0 for i in differ) == sorted(known[i][0] for i in differ)
+    if len(differ) > 2 or same < max(2, len(stages) / 2) or reordered:
+        return
+    for i in differ:
+        stages[i].value, stages[i].raw = known[i]
 
 
 def _union(boxes: list[Box | None]) -> Box | None:

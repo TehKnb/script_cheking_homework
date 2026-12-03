@@ -139,6 +139,52 @@ def test_conversion_is_read_enlarged_because_percent_sign_looks_like_nine():
     assert _read_conversion(Reader("", "40"), crop) == "40"
 
 
+def _tip_values(tokens: list[tuple[str, float]], known: list[str] | None = None):
+    """Воронка з 5 блоків (висота 30) з вістрям унизу; tokens — (текст, y центру), усі по центру."""
+    blocks = [Box(100 + 20 * i, 100 + 30 * i, 300 - 20 * i, 130 + 30 * i) for i in range(5)]
+    infos = [classify_token(Token(t, 200 - 6 * len(t), y - 11, 200 + 6 * len(t), y + 11)) for t, y in tokens]
+    return [s.value for s in analyze_stages(blocks, infos, side_limit=90, known_values=known).stages]
+
+
+def test_tip_digits_do_not_move_to_the_block_above():
+    top = [("153", 115), ("75", 145), ("25", 175)]
+    # «11» у вістрі перенеслося на два рядки, верхня «1» опинилась у блоці з «12»
+    assert _tip_values([*top, ("12", 205), ("1", 222), ("1", 248)]) == [153, 75, 25, 12, 11]
+    # «100» і «101»: три цифри, перша накладається на сусіднє число, третя вилазить під вістря
+    assert _tip_values([*top, ("100", 205), ("1", 209), ("0", 235), ("0", 261)]) == [153, 75, 25, 100, 100]
+    assert _tip_values([*top, ("101", 205), ("1", 198), ("0", 224), ("1", 250)]) == [153, 75, 25, 101, 101]
+
+
+def test_neighbour_of_the_tip_keeps_its_own_digits():
+    top = [("153", 115), ("75", 145), ("25", 175)]
+    assert _tip_values([*top, ("12", 205), ("11", 235)]) == [153, 75, 25, 12, 11]
+    assert _tip_values([*top, ("5", 205), ("3", 235)]) == [153, 75, 25, 5, 3]
+    assert _tip_values([*top, ("3", 192), ("0", 218), ("2", 235)]) == [153, 75, 25, 30, 2]  # «30» — у своєму блоці
+
+
+def test_smartart_values_correct_the_render():
+    read = [("153", 115), ("75", 145), ("25", 175), ("121", 205), ("1", 235)]
+    assert _tip_values(read, ["153", "75", "25", "12", "11"]) == [153, 75, 25, 12, 11]
+    drawn = [("900", 115), ("75", 145), ("7", 175), ("7", 205), ("0", 235)]
+    assert _tip_values(drawn, ["900", "75", "0", "7", "7"]) == [900, 75, 7, 7, 0]  # лише інший порядок
+    # Інша воронка документа: чужі числа не беремо
+    assert _tip_values(read, ["900", "80", "40", "12", "11"]) == [153, 75, 25, 121, 1]
+    assert _tip_values(read, ["153", "75", "25"]) == [153, 75, 25, 121, 1]
+    assert _tip_values(read, ["Охоплення", "Покази", "Ліди", "Рахунок", "Оплата"]) == [153, 75, 25, 121, 1]
+
+
+def test_reported_funnel_with_wrapped_tip_has_no_conversion_errors():
+    values = ["0", "986000", "3329", "153", "75", "25", "12", "12"]
+    rates = ["0%", "0,3%", "4,6%", "49%", "33,3%", "48%", "100%", "91,6%"]
+    blocks = [Box(50 + 18 * i, 100 + 30 * i, 400 - 18 * i, 130 + 30 * i) for i in range(9)]
+    tokens = [Token(v, 225 - 6 * len(v), 104 + 30 * i, 225 + 6 * len(v), 126 + 30 * i) for i, v in enumerate(values)]
+    tokens += [Token("1", 219, 331, 231, 353), Token("1", 219, 357, 231, 379)]  # «11» у вістрі
+    tokens += [Token(r, 20 + 18 * i, 124 + 30 * i, 45 + 18 * i, 136 + 30 * i) for i, r in enumerate(rates)]
+    analysis = analyze_stages(blocks, [classify_token(t) for t in tokens], side_limit=90)
+    assert [s.value for s in analysis.stages][-2:] == [12, 11]
+    assert all(is_conversion_correct(c, tolerance_share=0.05) for c in analysis.conversions[1:])
+
+
 def _first_step(conversion: str):
     blocks = _pyramid(3)
     tokens = [tok(v, 200, b.cy, w=40, h=12) for v, b in zip(("90 456", "217 947", "2 527"), blocks)]

@@ -245,11 +245,15 @@ def _read_smartart_pyramids(data: bytes, names: set[str]) -> list[list[str]]:
             props = doc_pt.find(f"{_DGM_NS}prSet") if doc_pt is not None else None
             if props is None or not _PYRAMID_LAYOUT_RE.search(props.get("loTypeId") or ""):
                 continue
-            texts = [
-                "".join(t.text or "" for t in pt.iter(_A_T)).strip()
-                for pt in root.iter(f"{_DGM_NS}pt")
-                if pt.get("type", "node") == "node"
-            ]
+            # Вузли збережено в порядку створення; порядок блоків згори вниз — srcOrd зв'язку з коренем
+            order = {
+                cxn.get("destId"): int(cxn.get("srcOrd") or 0)
+                for cxn in root.iter(f"{_DGM_NS}cxn")
+                if cxn.get("type", "parOf") == "parOf" and cxn.get("srcId") == doc_pt.get("modelId")
+            }
+            nodes = [pt for pt in root.iter(f"{_DGM_NS}pt") if pt.get("type", "node") == "node"]
+            nodes.sort(key=lambda pt: order.get(pt.get("modelId"), len(nodes)))
+            texts = ["".join(t.text or "" for t in pt.iter(_A_T)).strip() for pt in nodes]
             pyramids.append([t for t in texts if t])
     return pyramids
 

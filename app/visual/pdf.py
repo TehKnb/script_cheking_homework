@@ -84,7 +84,10 @@ def read_pdf(pdf_bytes: bytes) -> list[PdfPage]:
     return pages
 
 
-def find_vector_funnels(pages: list[PdfPage]) -> list[tuple[int, FunnelAnalysis]]:
+def find_vector_funnels(
+    pages: list[PdfPage], pyramids: list[list[str]] | None = None
+) -> list[tuple[int, FunnelAnalysis]]:
+    """pyramids — тексти блоків SmartArt-пірамід із файлу (уточнюють числа, прочитані з рендеру)."""
     found: list[tuple[int, FunnelAnalysis]] = []
     for page in pages:
         for chain in find_chains(page.shapes):
@@ -102,6 +105,11 @@ def find_vector_funnels(pages: list[PdfPage]) -> list[tuple[int, FunnelAnalysis]
                 if top <= w.cy <= bottom and not any(s.contains(w.cx, w.cy) for s in foreign)
             ]
             analysis = analyze_stages(chain, infos, side_limit=SIDE_LIMIT_PT)
+            for texts in pyramids or []:
+                refined = analyze_stages(chain, infos, side_limit=SIDE_LIMIT_PT, known_values=texts)
+                if [s.value for s in refined.stages] != [s.value for s in analysis.stages]:
+                    analysis = refined
+                    break
             analysis.overlapping_fields = _overlapping_fields(page, chain, analysis)
             found.append((page.number, analysis))
     return found
