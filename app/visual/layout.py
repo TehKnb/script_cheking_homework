@@ -257,6 +257,17 @@ def _dedupe(boxes: list[Box]) -> list[Box]:
     return result
 
 
+def left_edge(blocks: list[Box], idx: int, y: float) -> float:
+    """Ліва межа блоку-трапеції на висоті y: скіс іде від краю цього блоку до краю вужчого сусіда."""
+    box = blocks[idx]
+    if blocks[0].width >= blocks[-1].width:
+        top, bottom = box.x1, blocks[idx + 1].x1 if idx + 1 < len(blocks) else box.cx
+    else:
+        top, bottom = blocks[idx - 1].x1 if idx else box.cx, box.x1
+    share = min(max((y - box.y1) / box.height, 0.0), 1.0) if box.height else 0.0
+    return top + share * (bottom - top)
+
+
 # ---------------------------------------------------------------- analysis
 
 
@@ -278,13 +289,17 @@ def analyze_stages(
         return analysis
 
     bands = _bands(stages)
+    boxes = [s.box for s in stages]
     used: set[int] = set()
 
     # 1. Вміст блоків: кожен токен належить одному блоку — найближчому по вертикалі з тих, що його містять
     owner: dict[int, int] = {}
     for k, info in enumerate(infos):
         containing = [
-            idx for idx, s in enumerate(stages) if s.box.contains(info.token.cx, info.token.cy, pad=1.0)
+            idx for idx, s in enumerate(stages)
+            if s.box.contains(info.token.cx, info.token.cy, pad=1.0)
+            # Конверсія біля скосу потрапляє в прямокутник блоку, але стоїть поза самою трапецією
+            and not (info.percent is not None and info.token.cx < left_edge(boxes, idx, info.token.cy))
         ]
         if containing:
             owner[k] = min(containing, key=lambda idx: abs(stages[idx].box.cy - info.token.cy))
@@ -334,7 +349,7 @@ def analyze_stages(
                 stage.label_box = _union([stage.label_box, *(Box(i.token.x1, i.token.y1, i.token.x2, i.token.y2) for i in cluster)])
             analysis.misplaced_conversions += [clean_text(i.token.text) for i in cluster if i.percent is not None]
             analysis.side_values += [i.value[0] for i in cluster if i.value and i.percent is None]
-        elif cx2 <= box.x1 + 2 and (side_limit is None or box.x1 - cx2 <= side_limit):
+        elif cx2 <= _left_limit(boxes, idx, cluster, cy) + 2 and (side_limit is None or box.x1 - cx2 <= side_limit):
             left += cluster
             analysis.side_values += [i.value[0] for i in cluster if i.value and i.percent is None]
 
@@ -343,6 +358,14 @@ def analyze_stages(
         s.raw for s in stages if s.raw and re.fullmatch(r"\d{4,8}", s.raw.strip())
     ]
     return analysis
+
+
+def _left_limit(boxes: list[Box], idx: int, cluster: list[TokenInfo], y: float) -> float:
+    """Докуди ліворуч від блоку може доходити напис: конверсія — до скосу, інший текст — до кута блоку."""
+    if any(i.percent is not None for i in cluster):
+        # Скіс за висотою рядка змінюється; беремо край, найближчий до напису
+        return max(left_edge(boxes, idx, y), boxes[idx].x1)
+    return boxes[idx].x1
 
 
 def _return_tip_digits(stages: list[FunnelStage], infos: list[TokenInfo], owner: dict[int, int]) -> None:
@@ -464,8 +487,12 @@ def _match_conversions(stages: list[FunnelStage], left: list[TokenInfo]) -> list
     if len(stages) < 2:
         return []
     percents = sorted((i for i in left if i.percent is not None), key=lambda i: i.token.cy)
-    # «100%» біля першого блоку — не конверсія між блоками
-    percents = [p for p in percents if not (abs(p.percent - 100) < 1e-9 and p.token.cy <= stages[0].box.y2)]
+    # «100%» навпроти першого блоку — не конверсія між блоками. На межі з другим («9 → 9 = 100%») — конверсія
+    first, boundary = stages[0].box, (stages[0].box.y2 + stages[1].box.y1) / 2
+    percents = [
+        p for p in percents
+        if not (abs(p.percent - 100) < 1e-9 and p.token.cy < boundary and p.token.cy - first.cy < boundary - p.token.cy)
+    ]
     transitions = list(zip(stages, stages[1:]))
 
     stated: list[TokenInfo | None] = [None] * len(transitions)

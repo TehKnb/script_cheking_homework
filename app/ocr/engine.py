@@ -94,7 +94,9 @@ class TesseractEngine:
         config = "--psm 7" if single_line else "--psm 6"
         if digits:
             config += " -c tessedit_char_whitelist=0123456789,.%"
-        text = self._pytesseract.image_to_string(image, lang=self._lang, config=config)
+        # Українська модель читає «%» як «96» або «9» навіть із чіткого тексту, тож числа — лише англійською
+        lang = "eng" if digits else self._lang
+        text = self._pytesseract.image_to_string(image, lang=lang, config=config)
         return " ".join(text.split())
 
 

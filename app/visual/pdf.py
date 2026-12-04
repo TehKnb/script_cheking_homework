@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import statistics
 from dataclasses import dataclass, field
 
-from app.visual.layout import Box, FunnelAnalysis, Token, analyze_stages, classify_token, find_chains
+from app.services.floating import TextField
+from app.visual.layout import Box, FunnelAnalysis, Token, analyze_stages, classify_token, find_chains, left_edge
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,9 @@ MIN_SHAPE_HEIGHT_PT = 8
 # Текстове поле (опис/конверсія) «налазить» на воронку, якщо перекриває блоки більше ніж на стільки pt².
 # У прийнятій роботі рамка опису зачіпала кут блоку на ~19 pt² (кутик 6×6 pt) — це ще не «закриває воронку»
 FIELD_OVERLAP_MIN_PT2 = 60.0
+# Поля, що накривають одне одного щонайменше на таку частку, — слід невдалого рендеру, а не роботи студента
+COLLAPSED_OVERLAP = 0.25
+COLLAPSED_MIN_PAIRS = 2
 
 
 Point = tuple[float, float]
@@ -85,12 +90,20 @@ def read_pdf(pdf_bytes: bytes) -> list[PdfPage]:
 
 
 def find_vector_funnels(
-    pages: list[PdfPage], pyramids: list[list[str]] | None = None
+    pages: list[PdfPage],
+    pyramids: list[list[str]] | None = None,
+    fields_text: str = "",
+    fields: list[TextField] | None = None,
 ) -> list[tuple[int, FunnelAnalysis]]:
-    """pyramids — тексти блоків SmartArt-пірамід із файлу (уточнюють числа, прочитані з рендеру)."""
+    """pyramids — тексти блоків SmartArt-пірамід із файлу (уточнюють числа, прочитані з рендеру).
+    fields_text — тексти полів Word, по одному в рядку: у вузькому полі «%» не вміщається, і його не видно.
+    fields — ті самі поля з місцем у файлі: за ними відновлюємо порядок, коли рендер склав поля стосом."""
+    percents = _hidden_percents(fields_text)
+    chains = {page.number: find_chains(page.shapes) for page in pages}
+    single = sum(len(found) for found in chains.values()) == 1
     found: list[tuple[int, FunnelAnalysis]] = []
     for page in pages:
-        for chain in find_chains(page.shapes):
+        for chain in chains[page.number]:
             height = max(b.height for b in chain)
             top = chain[0].y1 - height
             bottom = chain[-1].y2 + height
@@ -100,10 +113,14 @@ def find_vector_funnels(
                 s for s in page.shapes if s not in chain and (s.y2 > chain[-1].y2 + 2 or s.y1 < chain[0].y1 - 2)
             ]
             infos = [
-                classify_token(w)
+                classify_token(_with_percent(w, chain, percents))
                 for w in page.words
                 if top <= w.cy <= bottom and not any(s.contains(w.cx, w.cy) for s in foreign)
             ]
+            if fields and _fields_collapsed(page, chain):
+                rebuilt = _from_file_order(chain, infos, fields) if single else None
+                found.append((page.number, rebuilt or FunnelAnalysis(stages=[], is_funnel=True, unreadable=True)))
+                continue
             analysis = analyze_stages(chain, infos, side_limit=SIDE_LIMIT_PT)
             for texts in pyramids or []:
                 refined = analyze_stages(chain, infos, side_limit=SIDE_LIMIT_PT, known_values=texts)
@@ -113,6 +130,66 @@ def find_vector_funnels(
             analysis.overlapping_fields = _overlapping_fields(page, chain, analysis)
             found.append((page.number, analysis))
     return found
+
+
+def _fields_collapsed(page: PdfPage, chain: list[Box]) -> bool:
+    """Рядки поруч із воронкою LibreOffice розкладає інакше, ніж Word, і прив'язані до них поля складаються стосом."""
+    top, bottom = chain[0].y1 - chain[0].height, chain[-1].y2 + chain[-1].height
+    frames: list[Box] = []
+    for f in page.frames:
+        # Заливку й обводку того самого поля намальовано окремо
+        if top <= f.cy <= bottom and not any(_covered(f, other) > 0.9 and _covered(other, f) > 0.9 for other in frames):
+            frames.append(f)
+    pairs = sum(
+        1
+        for i, a in enumerate(frames)
+        for b in frames[i + 1 :]
+        if max(_covered(a, b), _covered(b, a)) >= COLLAPSED_OVERLAP
+    )
+    return pairs >= COLLAPSED_MIN_PAIRS
+
+
+def _covered(a: Box, b: Box) -> float:
+    """Яку частку a накриває b."""
+    w, h = min(a.x2, b.x2) - max(a.x1, b.x1), min(a.y2, b.y2) - max(a.y1, b.y1)
+    return w * h / (a.width * a.height) if w > 0 and h > 0 and a.width and a.height else 0.0
+
+
+def _from_file_order(chain: list[Box], infos: list, fields: list[TextField]) -> FunnelAnalysis | None:
+    """Описи й конверсії в порядку, у якому вони йдуть у файлі. Лише коли їх рівно стільки, скільки має бути:
+    опис на кожен блок і конверсія (або частота показів без «%») на кожен перехід. Розташування не оцінюємо."""
+    ordered = sorted(fields, key=lambda f: (f.place.paragraph, f.place.y or 0.0))
+    numbers = [f.text.replace(" ", "") for f in ordered if re.fullmatch(r"[\d\s.,]+%?", f.text)]
+    labels = [f.text for f in ordered if sum(ch.isalpha() for ch in f.text) >= 3]
+    if len(labels) != len(chain) or len(numbers) != len(chain) - 1:
+        return None
+    inside = [i for i in infos if i.letters == 0 and any(abs(i.token.cx - b.cx) <= 0.3 * b.width for b in _rows(chain, i))]
+    placed = []
+    for idx, (box, label) in enumerate(zip(chain, labels)):
+        placed.append(Token(label, box.x2 + 5, box.cy - 4, box.x2 + 60, box.cy + 4))
+        if idx < len(numbers):
+            y, x = (box.y2 + chain[idx + 1].y1) / 2, min(box.x1, chain[idx + 1].x1) - 5
+            placed.append(Token(numbers[idx], x - 25, y - 4, x, y + 4))
+    return analyze_stages(chain, inside + [classify_token(t) for t in placed], side_limit=SIDE_LIMIT_PT)
+
+
+def _rows(chain: list[Box], info) -> list[Box]:
+    return [b for b in chain if b.y1 <= info.token.cy <= b.y2]
+
+
+def _hidden_percents(fields_text: str) -> set[str]:
+    """Числа, які в полях документа стоять лише з «%»: «100%» є, а поля «100» немає."""
+    lines = {re.sub(r"\s", "", line) for line in fields_text.splitlines()}
+    return {line[:-1] for line in lines if re.fullmatch(r"\d+(?:[.,]\d+)?%", line) and line[:-1] not in lines}
+
+
+def _with_percent(word: Token, chain: list[Box], percents: set[str]) -> Token:
+    """Повертає «%», який рендер обрізав у вузькому полі ліворуч від воронки."""
+    if word.text not in percents or word.cx >= chain[0].cx:
+        return word
+    if any(b.contains(word.cx, word.cy) and word.cx >= left_edge(chain, i, word.cy) for i, b in enumerate(chain)):
+        return word
+    return Token(word.text + "%", word.x1, word.y1, word.x2, word.y2, word.confidence, word.size)
 
 
 def _overlapping_fields(page: PdfPage, chain: list[Box], analysis: FunnelAnalysis) -> list[str]:

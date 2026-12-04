@@ -16,6 +16,7 @@ import docx
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml.ns import qn
 
+from app.services.floating import Placement, TextField, paragraph_index, read_placement, read_text_fields
 from app.services.styles import StyleResolver
 
 _RUN_XPATH = (
@@ -25,7 +26,6 @@ _RUN_XPATH = (
 _HYPERLINK_FIELD_RE = re.compile(r'HYPERLINK\s+"([^"]+)"', re.IGNORECASE)
 _A_BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
 _MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
-_EMU_PER_PT = 12700
 
 # Розширення растрових зображень, які можна розпізнати OCR
 RASTER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp"}
@@ -88,6 +88,7 @@ class ImageInfo:
     # Розмір, у якому зображення показане в документі (pt); 0 — невідомо
     display_width_pt: float = 0.0
     display_height_pt: float = 0.0
+    place: Placement | None = None
 
     @property
     def extension(self) -> str:
@@ -107,6 +108,7 @@ class ParsedDocument:
     smartart_without_drawing: bool = False
     hyperlinks: list[str] = field(default_factory=list)
     textbox_text: str = ""
+    text_fields: list[TextField] = field(default_factory=list)
     landscape_sections: int = 0
     # Тексти вузлів SmartArt-пірамід (по одному списку на піраміду): у Word вони стоять усередині блоків
     smartart_pyramids: list[list[str]] = field(default_factory=list)
@@ -190,6 +192,7 @@ def load_docx(data: bytes, max_unzipped_bytes: int) -> ParsedDocument:
         smartart_without_drawing=has_smartart and not any(n.startswith("word/diagrams/drawing") for n in names),
         hyperlinks=_external_hyperlinks(document) + instr_links,
         textbox_text="\n".join(t for t in textbox_parts if t.strip()),
+        text_fields=read_text_fields(document),
         landscape_sections=sum(
             1 for s in document.sections if s.page_width and s.page_height and s.page_width > s.page_height
         ),
@@ -350,15 +353,15 @@ def _read_images(data: bytes, document) -> list[ImageInfo]:
         if "image" in rel.reltype and not rel.is_external:
             parts[rel.rId] = rel.target_part
 
-    sizes: dict[str, tuple[float, float]] = {}
+    places: dict[str, Placement] = {}
     for blip in document.element.body.iter(_A_BLIP):
         if any(a.tag == _MC_FALLBACK for a in blip.iterancestors()):
             continue
         part = parts.get(blip.get(qn("r:embed")))
         holder = next((a for a in blip.iterancestors() if a.tag in (qn("wp:inline"), qn("wp:anchor"))), None)
-        extent = holder.find(qn("wp:extent")) if holder is not None else None
-        if part is not None and extent is not None:
-            sizes[str(part.partname)] = (int(extent.get("cx")) / _EMU_PER_PT, int(extent.get("cy")) / _EMU_PER_PT)
+        paragraph = paragraph_index(document, holder) if holder is not None else None
+        if part is not None and paragraph is not None:
+            places[str(part.partname)] = read_placement(document, holder, paragraph)
 
     images: list[ImageInfo] = []
     seen: set[str] = set()
@@ -367,8 +370,9 @@ def _read_images(data: bytes, document) -> list[ImageInfo]:
         if name in seen:
             continue
         seen.add(name)
-        w, h = sizes.get("/" + name, (0.0, 0.0))
-        images.append(ImageInfo(name=name, data=part.blob, display_width_pt=w, display_height_pt=h))
+        place = places.get("/" + name)
+        w, h = (place.width, place.height) if place else (0.0, 0.0)
+        images.append(ImageInfo(name=name, data=part.blob, display_width_pt=w, display_height_pt=h, place=place))
     return sorted(images, key=lambda i: i.name)
 
 

@@ -1,9 +1,26 @@
 """Розбір воронок: растрові (OpenCV + OCR) та векторні (геометрія з PDF)."""
 
-from app.visual.layout import Box, Token, analyze_stages, classify_token, find_chains, is_conversion_correct
+import io
+import re
+import shutil
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from app.visual.layout import Box, Token, analyze_stages, classify_token, find_chains, is_conversion_correct, left_edge
 from app.visual.pdf import PdfPage, _merge_percent_signs, find_small_text, find_vector_funnels
-from app.visual.raster import analyze_image_funnel, decode_image, detect_blocks
-from tests.builders import FUNNEL_BLOCKS, blank_image, funnel_image, funnel_tokens, tok
+from app.visual.raster import (
+    _only_text,
+    _read_line,
+    analyze_image_funnel,
+    decode_image,
+    detect_blocks,
+    find_image_funnels,
+    read_image_funnels,
+)
+from tests.builders import FUNNEL_BLOCKS, blank_image, funnel_image, funnel_pair_image, funnel_tokens, tok
 
 # --------------------------------------------------------------------- raster
 
@@ -311,3 +328,158 @@ def test_conversion_precision_follows_what_student_wrote():
     # Округлення вгору до цілого трапляється у прийнятих роботах (71,43% → 72%), а на 1 п.п. і більше — ні
     assert is_conversion_correct(_conversion("72%", 70, 50))
     assert not is_conversion_correct(_conversion("73%", 70, 50))
+
+
+# ------------------------------------------------------- кілька воронок на одній картинці
+
+PAIR_A = (["192500", "11550", "3850", "2592", "15"], ["6%", "33.3%", "67.3%", "0.6%"])
+PAIR_B = (["290000", "23200", "7500", "4800", "38"], ["8%", "32.3%", "64%", "0.8%"])
+
+
+def _pair(frame: bool = True):
+    return decode_image(funnel_pair_image([PAIR_A[0], PAIR_B[0]], [PAIR_A[1], PAIR_B[1]], frame))
+
+
+def test_each_funnel_on_one_image_is_found_with_its_tip():
+    funnels = find_image_funnels(_pair())
+    assert [len(chain) for _, chain in funnels] == [5, 5]
+    assert funnels[0][1][0].x2 < funnels[1][1][0].x1
+
+
+def test_neighbour_funnel_is_erased():
+    """Ліворуч від воронки Б стояла воронка А, і конверсією ставало її число."""
+    (own_a, chain_a), (own_b, chain_b) = find_image_funnels(_pair())
+    assert (own_b[:, : int(chain_a[0].x2)] == 255).all()
+    assert (own_a[:, int(chain_b[0].x1) :] == 255).all()
+    # Власні написи на місці: конверсія Б ліворуч від неї та опис А праворуч від неї
+    assert (own_b[:, int(chain_b[0].x1) - 120 : int(chain_b[0].x1)] < 128).any()
+    assert (own_a[:, int(chain_a[0].x2) + 40 : int(chain_a[0].x2) + 250] < 128).any()
+
+
+def test_single_funnel_image_is_not_changed():
+    img = decode_image(funnel_pair_image([PAIR_A[0]], [PAIR_A[1]]))
+    [(own, chain)] = find_image_funnels(img)
+    assert own is img and len(chain) == 5
+
+
+def test_frame_around_short_conversion_is_removed():
+    """Рамку навколо «8%» OCR читав разом із цифрою: «8%» → «3%»."""
+    framed, plain = (cv2.cvtColor(decode_image(_boxed_text("8%", frame)), cv2.COLOR_BGR2GRAY) for frame in (True, False))
+    ys, xs = np.where(plain < 128)
+    height, width = _only_text(framed).shape
+    # Лишився сам напис, разом з обома кружечками «%»
+    assert 0 <= height - (ys.max() - ys.min() + 1) <= 4 and 0 <= width - (xs.max() - xs.min() + 1) <= 4
+
+
+def _boxed_text(text: str, frame: bool) -> bytes:
+    img = Image.new("RGB", (100, 60), "white")
+    draw = ImageDraw.Draw(img)
+    if frame:
+        draw.rectangle((5, 5, 94, 54), outline="black", width=2)
+    draw.text((50, 30), text, font=ImageFont.load_default(size=28), fill="black", anchor="mm")
+    buffer = io.BytesIO()
+    img.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_line_is_accepted_when_two_readings_agree():
+    class Reader:
+        def __init__(self, *answers):
+            self.answers = list(answers)
+
+        def read_region(self, image, single_line, digits=False):
+            return self.answers.pop(0)
+
+    line = np.full((30, 60), 255, np.uint8)
+    percent = re.compile(r"^\d+%$")
+    assert _read_line(Reader("3%", "8%", "8%"), line, percent) == "8%"
+    assert _read_line(Reader("8%", "8%"), line, percent) == "8%"
+    assert _read_line(Reader("96", "8%6", "8%"), line, percent) == "8%"
+    assert _read_line(Reader("96", "", "x"), line, percent) is None
+
+
+def test_tesseract_reads_digits_with_english_only():
+    """Українська модель читає «%» як «96»."""
+    from app.ocr.engine import TesseractEngine
+
+    calls = []
+
+    class FakeTesseract:
+        def image_to_string(self, image, lang, config):
+            calls.append(lang)
+            return ""
+
+    engine = TesseractEngine.__new__(TesseractEngine)
+    engine._pytesseract, engine._lang = FakeTesseract(), "ukr+eng"
+    engine.read_region(None, single_line=True, digits=True)
+    engine.read_region(None, single_line=False)
+    assert calls == ["eng", "ukr+eng"]
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="потрібен Tesseract")
+@pytest.mark.parametrize("frame", [True, False])
+def test_both_funnels_are_read_correctly(frame):
+    from app.ocr.engine import TesseractEngine
+
+    analyses = read_image_funnels(_pair(frame), TesseractEngine(("uk", "en"), None))
+    assert len(analyses) == 2
+    for analysis, (values, conversions) in zip(analyses, (PAIR_A, PAIR_B)):
+        assert [s.value for s in analysis.stages] == [float(v) for v in values]
+        assert [c.stated for c in analysis.conversions] == [float(c.strip("%")) for c in conversions]
+
+
+# ------------------------------------------------------------------------- конверсії 100%
+
+
+def _hundred_percent_page(first_cy: float, clipped: bool = False) -> PdfPage:
+    blocks = _pyramid(4)
+    words = [tok(v, 200, b.cy, w=20, h=12) for v, b in zip(("9", "9", "6", "6"), blocks)]
+    middle = [(a.y2 + b.y1) / 2 for a, b in zip(blocks, blocks[1:])]
+    last = "100" if clipped else "100%"
+    words += [tok("100%", 70, first_cy, w=30, h=12), tok("67%", 85, middle[1], w=30, h=12), tok(last, 100, middle[2], w=30, h=12)]
+    return PdfPage(1, 600, 800, blocks, words)
+
+
+def test_hundred_percent_at_the_first_boundary_is_a_conversion():
+    blocks = _pyramid(4)
+    [(_, analysis)] = find_vector_funnels([_hundred_percent_page(blocks[0].y2 - 0.5)])
+    assert [c.stated for c in analysis.conversions] == [100, 67, 100]
+
+
+def test_hundred_percent_opposite_the_first_block_is_not_a_conversion():
+    blocks = _pyramid(4)
+    [(_, analysis)] = find_vector_funnels([_hundred_percent_page(blocks[0].cy)])
+    assert [c.stated for c in analysis.conversions] == [None, 67, 100]
+
+
+def test_percent_sign_clipped_by_a_narrow_field_is_restored():
+    page = _hundred_percent_page(_pyramid(4)[0].y2, clipped=True)
+    [(_, lost)] = find_vector_funnels([page])
+    assert [c.stated for c in lost.conversions] == [100, 67, None]
+    [(_, restored)] = find_vector_funnels([page], fields_text="100%\n67%\nКрок")
+    assert [c.stated for c in restored.conversions] == [100, 67, 100]
+    # У документі є і поле «100» без «%» — яке з них показано, невідомо
+    [(_, unknown)] = find_vector_funnels([page], fields_text="100%\n67%\n100")
+    assert [c.stated for c in unknown.conversions] == [100, 67, None]
+
+
+def test_conversion_beside_the_slope_is_outside_the_block():
+    """Конверсія впритул до скосу потрапляє в прямокутник блоку, але стоїть поза трапецією."""
+    blocks = _pyramid(4)
+    edge = blocks[1].x1  # скіс на межі першого й другого блоку
+    assert left_edge(blocks, 0, blocks[0].y1) == blocks[0].x1 and left_edge(blocks, 0, blocks[0].y2) == edge
+    words = [tok(v, 200, b.cy, w=20, h=12) for v, b in zip(("9", "9", "6", "6"), blocks)]
+    near = [blocks[i + 1].x1 - 9 for i in range(3)]
+    words += [tok(t, x, b.y2 - 0.5, w=14, h=12) for t, x, b in zip(("100%", "67%", "100%"), near, blocks)]
+    [(_, analysis)] = find_vector_funnels([PdfPage(1, 600, 800, blocks, words)])
+    assert [c.stated for c in analysis.conversions] == [100, 67, 100]
+    assert analysis.misplaced_conversions == []
+    assert [s.value for s in analysis.stages] == [9, 9, 6, 6]
+
+
+def test_conversion_inside_the_pyramid_is_still_misplaced():
+    blocks = _pyramid(4)
+    words = [tok(v, 200, b.cy, w=20, h=12) for v, b in zip(("90", "45", "30", "15"), blocks)]
+    words.append(tok("50%", 170, blocks[0].y2 - 2, w=20, h=10))
+    [(_, analysis)] = find_vector_funnels([PdfPage(1, 600, 800, blocks, words)])
+    assert analysis.misplaced_conversions == ["50%"]

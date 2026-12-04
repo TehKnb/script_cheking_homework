@@ -11,7 +11,7 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from app.visual.layout import Token
 
@@ -176,3 +176,42 @@ class FakeOcr:
     def read(self, image) -> list[Token]:
         self.calls += 1
         return list(self.tokens)
+
+
+PAIR_BLOCKS = 5
+PAIR_BLOCK_HEIGHT = 110
+PAIR_TOP = 40
+
+
+def funnel_pair_image(values: list[list[str]], conversions: list[list[str]], frame: bool = True) -> bytes:
+    """Воронки поруч на одній картинці (точка А і точка Б), кожна з вузьким вістрям: конверсії в рамках
+    ліворуч, рамки описів праворуч. Блоки в одному ряду, тож написи сусідніх воронок — на одній висоті."""
+    img = Image.new("RGB", (1500 * len(values), 660), "white")
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.load_default(size=30)
+    step = PAIR_BLOCK_HEIGHT
+    for k, (column, percents) in enumerate(zip(values, conversions)):
+        left, half = 330 + 1500 * k, 300
+
+        def edge(y: float) -> float:
+            return (y - PAIR_TOP) / (step * PAIR_BLOCKS) * half
+
+        for i, value in enumerate(column):
+            top, bottom = PAIR_TOP + i * step, PAIR_TOP + (i + 1) * step - 5
+            x1, x2 = left, left + 2 * half
+            draw.polygon(
+                [(x1 + edge(top), top), (x2 - edge(top), top), (x2 - edge(bottom), bottom), (x1 + edge(bottom), bottom)],
+                fill=(74, 126, 187),
+            )
+            draw.text((left + half, (top + bottom) / 2), value, font=font, fill="black", anchor="mm")
+            x = x2 - edge((top + bottom) / 2) + 20
+            draw.rectangle((x, top + 25, x + 260, bottom - 25), outline=(80, 80, 80), width=2)
+            draw.text((x + 15, (top + bottom) / 2), f"Step {i + 1}", font=font, fill="black", anchor="lm")
+            if i:
+                x = x1 + edge(top) - 15
+                if frame:
+                    draw.rectangle((x - 120, top - 24, x, top + 24), outline=(80, 80, 80), width=2)
+                draw.text((x - 60, top), percents[i - 1], font=font, fill="black", anchor="mm")
+    buffer = io.BytesIO()
+    img.save(buffer, format="PNG")
+    return buffer.getvalue()

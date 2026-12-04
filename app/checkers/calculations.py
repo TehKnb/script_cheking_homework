@@ -33,6 +33,8 @@ _TOKEN_RE = re.compile(
     r"|(?P<brk>.)",
     re.IGNORECASE,
 )
+# «Курс НБУ на 03.12.2026: 1 $ = 45,21 грн»: рік із дати — не ділене
+_DATE_RE = re.compile(r"(?<![\d.,])(?:0?[1-9]|[12]\d|3[01])[./](?:0?[1-9]|1[0-2])[./](?:\d{4}|\d{2})(?![\d]|[.,]\d)")
 _REMARK_RE = re.compile(r"\((?=[^()]*[^\W\d_])[^()\d]*\)")
 # x/х множенням є лише між числами («14 х 100 %»), а не в словах — слова розривають вираз раніше
 _MUL = {"×", "*", "x", "х", "X", "Х"}
@@ -134,7 +136,7 @@ def find_calculation_errors(line: str) -> list[str]:
 def _tokenize(line: str) -> list[Tok | None]:
     """Токени виразів; None — розрив (слово, кома-розділювач тощо)."""
     # Примітки в дужках без чисел — «( 9 $ − 4 $ (собівартість) ) / 1,27 $» — не розривають вираз
-    line = _REMARK_RE.sub(" ", line)
+    line = _DATE_RE.sub(";", _REMARK_RE.sub(" ", line))
     tokens: list[Tok | None] = []
     for m in _TOKEN_RE.finditer(line):
         kind = m.lastgroup

@@ -593,8 +593,9 @@ def test_dz2_point_a_without_currency_is_not_missing(run_check):
     body = plain("А = 70 × 30 000 = 2 100 000")
     result = run_check(DocSpec(header_parts(marker="ДЗ №2"), body), DZ2_FILE)
     assert "missing_currency" in codes(result) and "missing_point_a" not in codes(result)
-    ok = run_check(DocSpec(header_parts(marker="ДЗ №2"), plain("Точка А: 120 клієнтів × 50 $ = 6 000 $")), DZ2_FILE)
-    assert not codes(ok) & {"missing_currency", "missing_point_a"}
+    for line in ("Точка А: 120 клієнтів × 50 $ = 6 000 $", "т.А =348+150+49+200+49,50= 800 дол"):
+        ok = run_check(DocSpec(header_parts(marker="ДЗ №2"), plain(line)), DZ2_FILE)
+        assert not codes(ok) & {"missing_currency", "missing_point_a"}
 
 
 def test_issue_messages_have_no_abbreviated_formulas():

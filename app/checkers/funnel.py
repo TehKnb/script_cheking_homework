@@ -20,6 +20,7 @@ from app.config import Settings
 from app.issues import IssueCollector, as_list
 from app.ocr.engine import OcrEngine
 from app.services.document_loader import ParsedDocument
+from app.services.floating import Placement, TextField
 from app.utils.numbers import format_number
 from app.utils.text import quote_list, shorten
 from app.visual.layout import FunnelAnalysis, Token, classify_token, is_conversion_correct
@@ -30,7 +31,7 @@ from app.visual.raster import (
     displayed_text_height_pt,
     is_diagram,
     prepare_for_ocr,
-    read_image_funnel,
+    read_image_funnels,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,8 +39,9 @@ logger = logging.getLogger(__name__)
 # Частка кроків з прочитаним значенням/описом, з якої результатам OCR можна довіряти
 MIN_RASTER_READABLE_SHARE = 0.6
 # Висота слів на схемі-зображенні так, як її видно в документі. На схемах прийнятих робіт — від 7,7 pt,
-# у відхиленій «через дрібний текст» — 2,6–3,5 pt. Скріншоти (кабінет реклами) сюди не потрапляють
-SMALL_DIAGRAM_TEXT_PT = 4.0
+# у відхилених «через дрібний текст» — 2,6–3,5 pt і 4,3 pt (дві воронки на одній картинці).
+# Скріншоти (кабінет реклами) сюди не потрапляють
+SMALL_DIAGRAM_TEXT_PT = 5.0
 _PERCENT_RE = re.compile(r"\d+(?:[.,]\d+)?\s*%")
 
 # Розташування описів і конверсій у векторних воронках (pt і частки висоти блоку). У прийнятих роботах:
@@ -52,6 +54,12 @@ ALIGN_LABEL_COLUMN_PT = 12  # відхилення від спільної лі�
 ALIGN_CONVERSION_MAX_SHIFT = 0.3
 ALIGN_CONVERSION_MAX_GAP_PT = 70
 ALIGN_CONVERSION_MAX_SPREAD_PT = 30
+# Воронка-картинка з текстовими полями Word. Конверсія «навпроти кроку», якщо вона на одній висоті з описом:
+# має бути на пів блоку вище чи нижче (у відхиленій роботі — до 0,06 висоти блоку)
+FIELD_OPPOSITE_MAX_SHIFT = 0.2
+# Скільки абзаців до й після абзацу з картинкою дивимося: поля прив'язані до порожніх рядків біля воронки
+FIELD_PARAGRAPHS_BEFORE = 10
+FIELD_PARAGRAPHS_AFTER = 40
 
 
 @dataclass
@@ -87,7 +95,9 @@ def check_funnels(
         )
 
     if pdf_pages is not None:
-        for page_no, analysis in find_vector_funnels(pdf_pages, doc.smartart_pyramids):
+        for page_no, analysis in find_vector_funnels(
+            pdf_pages, doc.smartart_pyramids, doc.textbox_text, doc.text_fields
+        ):
             analyses.append((f"Воронка на стор. {page_no}", analysis))
         small = find_small_text(pdf_pages, settings.body_size_pt)
         if small:
@@ -103,6 +113,7 @@ def check_funnels(
     # Підписи й конверсії до воронки-зображення часто додають текстовими полями Word поверх/поруч картинки —
     # тоді їх немає на самому зображенні, і «відсутність» на картинці нічого не доводить
     overlay = doc.has_vector_drawings
+    _check_field_positions(doc, raster.pictures, issues)
     for title, analysis in analyses:
         _report(title, analysis, settings, issues, check_numbers, require_values, overlay)
     _check_blank_funnels(doc, raster.blank, analyses, issues)
@@ -116,12 +127,76 @@ def check_funnels(
     )
 
 
+def _check_field_positions(doc: ParsedDocument, pictures: list[FunnelPicture], issues: IssueCollector) -> None:
+    """Піраміда — картинка, а описи й конверсії — текстові поля Word навколо неї. Поле, прив'язане до того самого
+    абзацу, що й опис кроку, має стояти на пів блоку вище чи нижче від нього: опис — навпроти блоку, а конверсія —
+    на межі між блоками. Якщо вони на одній висоті, конверсія стоїть навпроти кроку."""
+    starts = sorted(p.place.paragraph for p in pictures)
+    for picture in pictures:
+        stages = picture.analysis.stages
+        if len(stages) < 3 or picture.analysis.stated_conversions:
+            continue
+        begin = picture.place.paragraph
+        end = next((s for s in starts if s > begin), begin + FIELD_PARAGRAPHS_AFTER)
+        near = [f for f in doc.text_fields if begin - FIELD_PARAGRAPHS_BEFORE <= f.place.paragraph < end]
+        conversions = [f for f in near if _PERCENT_RE.fullmatch(f.text)]
+        if len(conversions) < 3:
+            continue
+        labels = [f for f in near if sum(ch.isalpha() for ch in f.text) >= 3]
+        block = statistics.median(s.box.height for s in stages) * picture.pt_per_px
+
+        shifts: list[tuple[float, TextField, TextField]] = []
+        for conversion in conversions:
+            level = [
+                (abs(label.place.cy - conversion.place.cy), label)
+                for label in labels
+                if _comparable(label.place, conversion.place)
+            ]
+            if level:
+                shift, label = min(level, key=lambda item: item[0])
+                shifts.append((shift, conversion, label))
+        opposite = [item for item in shifts if item[0] <= FIELD_OPPOSITE_MAX_SHIFT * block]
+        problems = []
+        if len(opposite) >= 3 and len(opposite) >= 0.75 * len(shifts):
+            shown = ", ".join(f"«{c.text}» навпроти «{shorten(l.text, 25)}»" for _, c, l in opposite[:3])
+            problems.append(f"конверсії стоять навпроти кроків, а не на межі між ними: {shown}")
+        if (gap := _widest_gap(picture, conversions)) is not None and gap > ALIGN_CONVERSION_MAX_GAP_PT:
+            problems.append(f"внизу конверсії далеко від воронки (до {gap:.0f} pt)")
+        if problems:
+            issues.add("wrong_conversion_position", f"{picture.title}: " + "; ".join(problems))
+
+
+def _comparable(a: Placement, b: Placement) -> bool:
+    return a.paragraph == b.paragraph and a.vertical == b.vertical and a.y is not None and b.y is not None
+
+
+def _widest_gap(picture: FunnelPicture, conversions: list[TextField]) -> float | None:
+    """Конверсії рівною колонкою ліворуч від воронки, що звужується: відстань від них до останнього переходу."""
+    edges = [f.place.x + f.place.width for f in conversions if f.place.x is not None]
+    stages = picture.analysis.stages
+    if picture.place.x is None or len(edges) < len(conversions) or max(edges) - min(edges) > ALIGN_LABEL_COLUMN_PT:
+        return None
+    last = min(stages[-1].box.x1, stages[-2].box.x1) if stages[0].box.width > stages[-1].box.width else None
+    return None if last is None else picture.place.x + last * picture.pt_per_px - statistics.median(edges)
+
+
 @dataclass
 class _RasterResult:
     analyses: list[tuple[str, FunnelAnalysis]] = field(default_factory=list)
     unknown: bool = False  # OCR недоступний — що на зображеннях, невідомо
     blank: list[tuple[str, FunnelAnalysis]] = field(default_factory=list)  # воронки з порожніми блоками
     small_diagrams: list[tuple[str, float]] = field(default_factory=list)  # (назва, розмір тексту в pt)
+    pictures: list[FunnelPicture] = field(default_factory=list)
+
+
+@dataclass
+class FunnelPicture:
+    """Картинка з однією воронкою: де вона стоїть у документі й у якому масштабі показана."""
+
+    title: str
+    analysis: FunnelAnalysis
+    place: Placement
+    pt_per_px: float
 
 
 def _check_blank_funnels(
@@ -199,7 +274,7 @@ def _raster_funnels(
             continue
         title = f"Зображення {number}"
         try:
-            analysis = read_image_funnel(prepared.image, ocr, settings.ocr_min_confidence)
+            analyses = read_image_funnels(prepared.image, ocr, settings.ocr_min_confidence)
             if is_diagram(prepared.image, detect_blocks(prepared.image)):
                 size = displayed_text_height_pt(prepared.image, ocr, image.display_height_pt)
                 if size is not None and size < SMALL_DIAGRAM_TEXT_PT:
@@ -207,10 +282,15 @@ def _raster_funnels(
         except Exception:
             logger.exception("OCR failed for %s", image.name)
             continue
-        if analysis.is_funnel and analysis.readable_share >= MIN_RASTER_READABLE_SHARE:
-            result.analyses.append((title, analysis))
-        elif analysis.blank:
-            result.blank.append((title, analysis))
+        if len(analyses) == 1 and analyses[0].is_funnel and image.place is not None and image.display_width_pt:
+            scale = image.display_width_pt / prepared.image.shape[1]
+            result.pictures.append(FunnelPicture(title, analyses[0], image.place, scale))
+        for position, analysis in enumerate(analyses, start=1):
+            name = f"{title}, воронка {position}" if len(analyses) > 1 else title
+            if analysis.is_funnel and analysis.readable_share >= MIN_RASTER_READABLE_SHARE:
+                result.analyses.append((name, analysis))
+            elif analysis.blank:
+                result.blank.append((name, analysis))
     return result
 
 

@@ -11,7 +11,7 @@ from enum import Enum
 from pathlib import Path
 
 from app.config import Settings
-from app.services.text_fields import fit_nowrap_fields
+from app.services.text_fields import fit_nowrap_fields, restore_wrapped_fields
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +54,11 @@ def convert_to_docx(data: bytes, source_suffix: str, settings: Settings) -> byte
 
 def render_pdf(docx_data: bytes, settings: Settings) -> bytes:
     """Рендер документа в PDF — як його побачить перевіряючий (SmartArt, фігури, текстові поля)."""
-    try:
-        docx_data = fit_nowrap_fields(docx_data)
-    except Exception:
-        logger.warning("Text fields were left as is", exc_info=True)  # рендер можливий і без цього
+    for prepare in (fit_nowrap_fields, restore_wrapped_fields):
+        try:
+            docx_data = prepare(docx_data)
+        except Exception:
+            logger.warning("Text fields were left as is", exc_info=True)  # рендер можливий і без цього
     return convert_document(docx_data, ".docx", "pdf", settings)
 
 
