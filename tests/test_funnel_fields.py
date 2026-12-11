@@ -49,6 +49,18 @@ def test_conversions_between_steps_are_accepted(shift):
     assert _issues(_fields(shift)) == []
 
 
+def test_repeated_labels_beyond_the_blocks_are_reported():
+    copies = [TextField(t, Placement(11 + i, -30, 30, 74, 20, "paragraph")) for i, t in enumerate(STEPS[:2])]
+    [text] = _issues(_fields(shift=BLOCK / 2) + copies)
+    assert "7 описів на 5 блоків" in text and "«Отримали контакт», «Виявили потреби»" in text
+
+
+def test_labels_without_copies_or_extra_fields_are_not_reported():
+    other = TextField("Примітка до воронки", Placement(12, 20, 140, 120, 20, "paragraph"))
+    assert _issues(_fields(shift=BLOCK / 2) + [other]) == []  # зайве поле, але не копія опису
+    assert _issues(_fields(shift=BLOCK / 2)[:-2] + [_fields(shift=BLOCK / 2)[0]]) == []  # копія, але описів не більше
+
+
 def test_fields_of_different_paragraphs_are_not_compared():
     """Відстань між абзацами залежить від програми, тож судити про висоту не можна."""
     fields = [

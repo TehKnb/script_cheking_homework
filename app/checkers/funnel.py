@@ -134,15 +134,16 @@ def _check_field_positions(doc: ParsedDocument, pictures: list[FunnelPicture], i
     starts = sorted(p.place.paragraph for p in pictures)
     for picture in pictures:
         stages = picture.analysis.stages
-        if len(stages) < 3 or picture.analysis.stated_conversions:
+        if len(stages) < 3:
             continue
         begin = picture.place.paragraph
         end = next((s for s in starts if s > begin), begin + FIELD_PARAGRAPHS_AFTER)
         near = [f for f in doc.text_fields if begin - FIELD_PARAGRAPHS_BEFORE <= f.place.paragraph < end]
         conversions = [f for f in near if _PERCENT_RE.fullmatch(f.text)]
-        if len(conversions) < 3:
-            continue
         labels = [f for f in near if sum(ch.isalpha() for ch in f.text) >= 3]
+        _check_extra_labels(picture, labels, issues)
+        if len(conversions) < 3 or picture.analysis.stated_conversions:
+            continue
         block = statistics.median(s.box.height for s in stages) * picture.pt_per_px
 
         shifts: list[tuple[float, TextField, TextField]] = []
@@ -164,6 +165,23 @@ def _check_field_positions(doc: ParsedDocument, pictures: list[FunnelPicture], i
             problems.append(f"внизу конверсії далеко від воронки (до {gap:.0f} pt)")
         if problems:
             issues.add("wrong_conversion_position", f"{picture.title}: " + "; ".join(problems))
+
+
+def _check_extra_labels(picture: FunnelPicture, labels: list[TextField], issues: IssueCollector) -> None:
+    """Описів-полів більше, ніж блоків на картинці: зазвичай це копії («Покази» праворуч і ще раз ліворуч, де він
+    закриває конверсії) або поле, винесене за край аркуша. Повідомляємо, лише якщо описи повторюються дослівно —
+    інакше зайвим могло виявитися будь-яке інше поле поруч."""
+    stages = len(picture.analysis.stages)
+    counts: dict[str, int] = {}
+    for label in labels:
+        key = " ".join(label.text.casefold().split())
+        counts[key] = counts.get(key, 0) + 1
+    repeated = [next(l.text for l in labels if " ".join(l.text.casefold().split()) == k) for k, n in counts.items() if n > 1]
+    if repeated and len(labels) > stages:
+        issues.add(
+            "funnel_label_count_mismatch",
+            f"{picture.title}: {len(labels)} описів на {stages} блоків, двічі вказано {quote_list(repeated)}",
+        )
 
 
 def _comparable(a: Placement, b: Placement) -> bool:
